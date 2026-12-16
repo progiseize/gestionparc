@@ -709,64 +709,24 @@ switch ($action):
 		}
 		break;
 
-	// GENERATE EXCEL EXPORT
+	// GENERATE EXCEL / PDF EXPORT
 	case 'generate_export_excel':
-		$id_inter = GETPOST('id_inter', 'int');
-		if (GETPOST('token') != $_SESSION['token']) {
-			setEventMessages($langs->trans('SecurityTokenHasExpiredSoActionHasBeenCanceledPleaseRetry'), null, 'warnings');
-		} elseif ($id_inter > 0) {
-			$file_path = $verification->generateExcelExport($id_inter);
-			if ($file_path && file_exists($file_path)) {
-				// Native download for compatibility with all versions (including v23+)
-				header('Content-Description: File Transfer');
-				header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-				header('Content-Disposition: attachment; filename="'.basename($file_path).'"');
-				header('Content-Transfer-Encoding: binary');
-				header('Expires: 0');
-				header('Cache-Control: must-revalidate');
-				header('Pragma: public');
-				header('Content-Length: ' . filesize($file_path));
-				
-				// Clear buffer to avoid corruption
-				if (ob_get_level()) ob_end_clean();
-				
-				readfile($file_path);
-				exit;
-
-
-				exit;
-			} else {
-				setEventMessages($verification->error ? $verification->error : $langs->trans('gp_error'), null, 'errors');
-			}
-		}
-		break;
-
-	// GENERATE PDF EXPORT
 	case 'generate_export_pdf':
 		$id_inter = GETPOST('id_inter', 'int');
 		if (GETPOST('token') != $_SESSION['token']) {
 			setEventMessages($langs->trans('SecurityTokenHasExpiredSoActionHasBeenCanceledPleaseRetry'), null, 'warnings');
 		} elseif ($id_inter > 0) {
-			$file_path = $verification->generatePDFExport($id_inter);
-			if ($file_path && file_exists($file_path)) {
-				// Native download for compatibility
-				header('Content-Description: File Transfer');
-				header('Content-Type: application/pdf');
-				header('Content-Disposition: attachment; filename="'.basename($file_path).'"');
-				header('Content-Transfer-Encoding: binary');
-				header('Expires: 0');
-				header('Cache-Control: must-revalidate');
-				header('Pragma: public');
-				header('Content-Length: ' . filesize($file_path));
-				
-				// Clear buffer to avoid corruption
-				if (ob_get_level()) ob_end_clean();
-				
-				readfile($file_path);
-				exit;
+			// Organs ticked in the export pop-up, absent = every organ
+			$sections = GETPOSTISSET('sections') ? explode(',', GETPOST('sections', 'intcomma')) : null;
+			if ($action == 'generate_export_pdf') {
+				$file_path = $verification->generatePDFExport($id_inter, $sections);
 			} else {
-				setEventMessages($verification->error ? $verification->error : $langs->trans('gp_error'), null, 'errors');
+				$file_path = $verification->generateExcelExport($id_inter, $sections);
 			}
+			if ($file_path && file_exists($file_path)) {
+				GestionParcSendReport($file_path, $verification->export_partial);
+			}
+			setEventMessages($verification->error ? $verification->error : $langs->trans('gp_error'), null, 'errors');
 		}
 		break;
 
@@ -838,6 +798,7 @@ $array_js = array(
 	'/gestionparc/assets/js/longpress.min.js',
 	'/gestionparc/assets/js/jquery.ui.touch-punch.min.js',
 	'/gestionparc/assets/js/gestionparc.js',
+	'/gestionparc/assets/js/export.js',
 );
 $array_css = array(
 	'/gestionparc/assets/css/gestionparc.css',
@@ -1051,7 +1012,7 @@ print '<div class="park-main-wrapper">';
 							print '<td>';
 								print '<a href="'.dol_buildpath('fichinter/card.php?id='.$ficheinter->id, 1).'">'.$ficheinter->ref.'</a>';
 								// Export Button
-								print ' <a href="javascript:void(0)" class="button smallpaddingimp small gp-btn-export gp-open-export-modal" data-id="'.$ficheinter->id.'">';
+								print ' <a href="javascript:void(0)" class="button smallpaddingimp small gp-btn-export gp-open-export-modal">';
 								print '   <i class="fa fa-download"></i> ' . $langs->trans('Export');
 								print ' </a>';
 							print '</td>';
@@ -2066,37 +2027,13 @@ $(function() {
 });
 </script>
 
-<!-- Custom Export Modal -->
-<div id="gp-export-modal-overlay" class="gp-modal-overlay" style="display:none;">
-	<div class="gp-modal-container">
-		<div class="gp-modal-header">
-			<h3><?php echo $langs->trans('gp_export_choice_title'); ?></h3>
-			<span class="gp-modal-close">&times;</span>
-		</div>
-		<div class="gp-modal-body">
-			<p class="gp-modal-desc">
-				<i class="fa fa-info-circle"></i> <?php echo $langs->trans('gp_export_choice_desc'); ?>
-			</p>
-			<div class="gp-modal-cards">
-				<!-- Excel -->
-				<a href="#" id="gp-btn-excel-confirm" class="gp-modal-card excel">
-					<i class="fas fa-file-excel"></i>
-					<span><?php echo $langs->trans('ExportExcel'); ?></span>
-				</a>
-				
-				<!-- PDF -->
-				<a href="#" id="gp-btn-pdf-confirm" class="gp-modal-card pdf">
-					<i class="fas fa-file-pdf"></i>
-					<span><?php echo $langs->trans('ExportPDF'); ?></span>
-				</a>
-
-			</div>
-		</div>
-		<div class="gp-modal-footer">
-			<button class="button gp-modal-close-btn"><?php echo $langs->trans('Cancel'); ?></button>
-		</div>
-	</div>
-</div>
+<?php
+// Export pop-up of the last verification's report
+if (!empty($gp_last_inter_id)) {
+	$gp_export_url = $_SERVER['PHP_SELF'].'?socid='.$socid.'&token='.newToken().'&id_inter='.((int) $gp_last_inter_id);
+	GestionParcPrintExportModal($gp_export_url.'&action=generate_export_excel', $gp_export_url.'&action=generate_export_pdf', $verification->getExportSections($gp_last_inter_id));
+}
+?>
 
 <!-- Modale de confirmation : clôture avec organes non contrôlés -->
 <div id="gp-confirm-close-overlay" class="gp-modal-overlay" style="display:none;">
@@ -2150,9 +2087,6 @@ $(function() {
 </div>
 
 <script>
-	const GP_EXPORT_BASE_URL = '<?php echo $_SERVER['PHP_SELF'].'?socid='.$socid.'&action=generate_export_excel&token='.newToken().'&id_inter='; ?>';
-	const GP_EXPORT_PDF_BASE_URL = '<?php echo $_SERVER['PHP_SELF'].'?socid='.$socid.'&action=generate_export_pdf&token='.newToken().'&id_inter='; ?>';
-
 	// Clôture : le serveur recompte depuis les lignes, la page peut avoir changé depuis son affichage
 	jQuery(document).on('click', '.gp-close-verif-btn', function(e) {
 		e.preventDefault();

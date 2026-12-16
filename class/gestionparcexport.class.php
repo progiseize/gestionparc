@@ -29,6 +29,7 @@ use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\Worksheet\PageSetup;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 /**
  * Class to build Excel export files for GestionParc verification reports.
@@ -49,9 +50,15 @@ class GestionParcExport extends ExportExcel2007
 	const COLOR_BORDER_DARK = 'FF173652'; // dark blue — outer borders
 	const COLOR_BORDER_SOFT = 'FFD0D0D0'; // grey — inner cell borders
 
-	// Largeur totale fixe d'un tableau (unités Excel) : garantit que tous les
-	// tableaux ont la même largeur, quel que soit le nombre de colonnes.
-	const TABLE_WIDTH = 145;
+	// Fixed total width of a table (Excel units), whatever its number of columns.
+	// Printed on A4 portrait, one page wide, with the PDF margins, Excel then scales
+	// the sheet to ~71 %: the 12 pt body comes out at ~8.5 pt, like the PDF export.
+	const TABLE_WIDTH = 120;
+
+	// Print margins (inches): 15 mm left and right, as in the PDF export
+	const PRINT_MARGIN_X      = 0.59;
+	const PRINT_MARGIN_TOP    = 0.59;
+	const PRINT_MARGIN_BOTTOM = 0.71;
 
 	// ── Column index helper ──────────────────────────────────────────────────
 
@@ -65,10 +72,10 @@ class GestionParcExport extends ExportExcel2007
 	}
 
 	/**
-	 * Largeurs de colonnes pour atteindre une largeur totale constante (TABLE_WIDTH).
-	 * A=12 (Numéro), B=35 (Produit), C=20 (MES) restent fixes (l'en-tête en dépend) ;
-	 * les colonnes suivantes se partagent le reste à parts égales. Pour <= 3 colonnes,
-	 * la dernière est étirée pour atteindre la largeur totale.
+	 * Column widths reaching a constant total width (TABLE_WIDTH).
+	 * A=10 (number), B=26 (product), C=20 (MES) are fixed because the header relies on
+	 * them (logo on A:B, labels in C); the next columns share the rest equally. With
+	 * 3 columns or less, the last one is stretched to the total width.
 	 *
 	 * @param int $n  Nombre de colonnes de données
 	 * @return float[]  Largeurs indexées 0..n-1 (somme = TABLE_WIDTH si n >= 1)
@@ -78,14 +85,14 @@ class GestionParcExport extends ExportExcel2007
 		$n = (int) $n;
 		if ($n <= 0) return array();
 
-		$base = array(12, 35, 20);
+		$base = array(10, 26, 20);
 		$w = array();
 		for ($i = 0; $i < min($n, 3); $i++) $w[$i] = $base[$i];
 
 		$rest = $n - 3;
 		if ($rest > 0) {
 			$remaining = self::TABLE_WIDTH - array_sum($w);
-			$each = max(14, $remaining / $rest);
+			$each = max(12, $remaining / $rest);
 			for ($i = 3; $i < $n; $i++) $w[$i] = round($each, 2);
 		} else {
 			// <= 3 colonnes : on étire la dernière pour atteindre la largeur totale
@@ -109,11 +116,99 @@ class GestionParcExport extends ExportExcel2007
 		$max_lines = 1;
 		foreach (array_values($values) as $i => $v) {
 			$wd  = isset($widths[$i]) ? $widths[$i] : 20;
-			$cpl = max(1, $wd * 0.92);
-			$n   = max(1, (int) ceil(mb_strlen((string) $v) / $cpl));
+			$n   = $this->countLines($v, $wd * 0.92);
 			if ($n > $max_lines) $max_lines = $n;
 		}
 		return (int) max(24, 24 + ($max_lines - 1) * 16);
+	}
+
+	/**
+	 * Number of lines of a wrapped text: words go to the next line as Excel does,
+	 * a word longer than a line is split.
+	 *
+	 * @param string $text
+	 * @param float  $cpl  Characters per line
+	 * @return int
+	 */
+	protected function countLines($text, $cpl)
+	{
+		$cpl = max(1, (int) floor($cpl));
+		$lines = 0;
+		foreach (explode("\n", str_replace(array("\r\n", "\r"), "\n", (string) $text)) as $paragraph) {
+			$lines++;
+			$len = 0;
+			foreach (preg_split('/\s+/u', trim($paragraph), -1, PREG_SPLIT_NO_EMPTY) as $word) {
+				$wl = mb_strlen($word);
+				if ($len > 0 && $len + 1 + $wl > $cpl) {
+					$lines++;
+					$len = 0;
+				}
+				$len += ($len > 0 ? 1 : 0) + $wl;
+				while ($len > $cpl) {
+					$lines++;
+					$len -= $cpl;
+				}
+			}
+		}
+
+		return max(1, $lines);
+	}
+
+	/**
+	 * Width of each cell of a table row: the last cell spans the remaining columns
+	 * when the row has fewer cells than the sheet (consolidated sheet).
+	 *
+	 * @param int $ncol        Cells in the row
+	 * @param int $sheet_cols  Columns of the sheet
+	 * @return float[]
+	 */
+	protected function cellWidths($ncol, $sheet_cols)
+	{
+		$widths = $this->dataColWidths(max($ncol, $sheet_cols));
+		$eff = array();
+		for ($i = 0; $i < $ncol; $i++) {
+			$eff[$i] = isset($widths[$i]) ? $widths[$i] : 20;
+		}
+		if ($ncol > 0 && $sheet_cols > $ncol) {
+			$eff[$ncol - 1] = array_sum(array_slice($widths, $ncol - 1));
+		}
+
+		return $eff;
+	}
+
+	/**
+	 * Width of a column as set on the sheet, or the sheet default width.
+	 *
+	 * @param \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet
+	 * @param string $col  Column letter
+	 * @return float
+	 */
+	protected function colWidth($sheet, $col)
+	{
+		$dims = $sheet->getColumnDimensions();
+		$w = isset($dims[$col]) ? $dims[$col]->getWidth() : -1;
+		if ($w <= 0) $w = $sheet->getDefaultColumnDimension()->getWidth();
+
+		return $w > 0 ? $w : 9.14;
+	}
+
+	/**
+	 * Total width of the columns $from to $to (letters, inclusive).
+	 *
+	 * @param \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet
+	 * @param string $from
+	 * @param string $to
+	 * @return float
+	 */
+	protected function rangeWidth($sheet, $from, $to)
+	{
+		$sum = 0;
+		$last = Coordinate::columnIndexFromString($to);
+		for ($i = Coordinate::columnIndexFromString($from); $i <= $last; $i++) {
+			$sum += $this->colWidth($sheet, Coordinate::stringFromColumnIndex($i));
+		}
+
+		return $sum;
 	}
 
 	// ── Style helpers ────────────────────────────────────────────────────────
@@ -163,15 +258,7 @@ class GestionParcExport extends ExportExcel2007
 	// ── Sheet setup ──────────────────────────────────────────────────────────
 
 	/**
-	 * Initialise a worksheet: tab title, column widths, print settings.
-	 *
-	 * Fixed-width columns:
-	 *   A  = 14  (logo zone)
-	 *   B  = 14  (logo zone)
-	 *   C  = 22  (header label column + 1st data column)
-	 *   D  = 35  (header value column + 2nd data column)
-	 * Auto-size:
-	 *   E onwards (remaining data columns)
+	 * Initialise a worksheet: tab title, column widths (see dataColWidths()), print settings.
 	 *
 	 * @param \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet
 	 * @param string $title         Tab label (truncated to 31 chars)
@@ -195,14 +282,55 @@ class GestionParcExport extends ExportExcel2007
 
 		$sheet->getSheetView()->setZoomScale(110); // Native zoom level for better viewing on screen
 
-		// Print: portrait A4, fit to 1 page wide
+		$this->applyPrintSetup($sheet);
+	}
+
+	/**
+	 * Print settings shared by every sheet: A4 portrait, one page wide, PDF margins.
+	 *
+	 * @param \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet
+	 */
+	protected function applyPrintSetup($sheet)
+	{
 		$ps = $sheet->getPageSetup();
 		$ps->setOrientation(PageSetup::ORIENTATION_PORTRAIT);
 		$ps->setPaperSize(PageSetup::PAPERSIZE_A4);
 		$ps->setFitToPage(true);
 		$ps->setFitToWidth(1);
 		$ps->setFitToHeight(0);
+
+		$margins = $sheet->getPageMargins();
+		$margins->setLeft(self::PRINT_MARGIN_X);
+		$margins->setRight(self::PRINT_MARGIN_X);
+		$margins->setTop(self::PRINT_MARGIN_TOP);
+		$margins->setBottom(self::PRINT_MARGIN_BOTTOM);
+		$margins->setHeader(0.3);
+		$margins->setFooter(0.3);
+
 		$sheet->getHeaderFooter()->setOddFooter('&C&P / &N');
+	}
+
+	/**
+	 * Start a new printed page at $row (the organs of the consolidated sheet each
+	 * start on a new page, as in the PDF export).
+	 *
+	 * @param \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet
+	 * @param int $row
+	 */
+	public function addPageBreakBefore($sheet, $row)
+	{
+		if ($row > 1) $sheet->setBreak('A'.($row - 1), Worksheet::BREAK_ROW);
+	}
+
+	/**
+	 * Repeat a row (column headers) at the top of every printed page.
+	 *
+	 * @param \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet $sheet
+	 * @param int $row
+	 */
+	public function repeatRowOnPrint($sheet, $row)
+	{
+		$sheet->getPageSetup()->setRowsToRepeatAtTopByStartAndEnd($row, $row);
 	}
 
 	// ── Header ───────────────────────────────────────────────────────────────
@@ -274,10 +402,8 @@ class GestionParcExport extends ExportExcel2007
 			$orig_h = $size[1];
 			$target_width_px = ($orig_w / $orig_h) * $target_height_px;
 
-			// Calculate container dimensions in pixels
-			// Col A: 12 units, Col B: 35 units => 47 units
-			$container_w_px = $this->getPixelsFromWidth(12 + 35);
-			// Rows 2-6: 5 rows at sheet default height (24pt) => 120pt
+			// Logo zone: columns A:B, 5 rows at the default height (24pt)
+			$container_w_px = $this->getPixelsFromWidth($this->colWidth($sheet, 'A') + $this->colWidth($sheet, 'B'));
 			$container_h_px = $this->getPixelsFromHeight(5 * 24);
 
 			// Center it!
@@ -312,26 +438,26 @@ class GestionParcExport extends ExportExcel2007
 		$sheet->mergeCells('A' . $company_name_row . ':B' . $company_name_row);
 		$sheet->setCellValue('A' . $company_name_row, $mysoc->nom);
 		$sheet->getStyle('A' . $company_name_row)->getFont()->setBold(true)->setSize(13);
-		$sheet->getStyle('A' . $company_name_row)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
+		$sheet->getStyle('A' . $company_name_row)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setShrinkToFit(true);
 		$this->applyFill($sheet, 'A' . $company_name_row . ':B' . $company_name_row, self::COLOR_LOGO_BG);
 
 		$sheet->mergeCells('A' . $company_addr1 . ':B' . $company_addr1);
 		$sheet->setCellValue('A' . $company_addr1, $mysoc->address);
 		$sheet->getStyle('A' . $company_addr1)->getFont()->setSize(11);
-		$sheet->getStyle('A' . $company_addr1)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
+		$sheet->getStyle('A' . $company_addr1)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setShrinkToFit(true);
 		$this->applyFill($sheet, 'A' . $company_addr1 . ':B' . $company_addr1, self::COLOR_LOGO_BG);
 
 		$sheet->mergeCells('A' . $company_zip . ':B' . $company_zip);
 		$sheet->setCellValue('A' . $company_zip, trim($mysoc->zip . ' ' . $mysoc->town));
 		$sheet->getStyle('A' . $company_zip)->getFont()->setSize(11);
-		$sheet->getStyle('A' . $company_zip)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
+		$sheet->getStyle('A' . $company_zip)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setShrinkToFit(true);
 		$this->applyFill($sheet, 'A' . $company_zip . ':B' . $company_zip, self::COLOR_LOGO_BG);
 
 		$sheet->mergeCells('A' . $company_phone_start . ':B' . $company_phone_end);
 		$contact_info = trim($mysoc->phone . ' - ' . $mysoc->email, ' -');
 		$sheet->setCellValue('A' . $company_phone_start, $contact_info);
 		$sheet->getStyle('A' . $company_phone_start)->getFont()->setSize(11);
-		$sheet->getStyle('A' . $company_phone_start)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER);
+		$sheet->getStyle('A' . $company_phone_start)->getAlignment()->setHorizontal(Alignment::HORIZONTAL_CENTER)->setVertical(Alignment::VERTICAL_CENTER)->setShrinkToFit(true);
 		$this->applyFill($sheet, 'A' . $company_phone_start . ':B' . $company_phone_end, self::COLOR_LOGO_BG);
 
 		// ── Info rows alongside the logo (C=label, D=value, E:H_LAST=bg) ─────
@@ -543,12 +669,9 @@ class GestionParcExport extends ExportExcel2007
 			->setWrapText(true)
 			->setIndent(1);
 
-		// La hauteur d'une cellule fusionnée n'est pas auto-ajustée par Excel :
-		// on l'estime depuis le nombre de lignes rendues (largeur ~ TABLE_WIDTH).
-		$lines = 0;
-		foreach (explode("\n", str_replace(array("\r\n", "\r"), "\n", $text)) as $paragraph) {
-			$lines += max(1, (int) ceil(mb_strlen($paragraph) / 110));
-		}
+		// Excel does not auto-fit merged cells: height from the number of wrapped
+		// lines, ~0.76 character per width unit at 12 pt.
+		$lines = $this->countLines($text, max(20, $this->rangeWidth($sheet, 'A', $last) * 0.76));
 		$sheet->getRowDimension($row)->setRowHeight(max(30, $lines * 16 + 8));
 
 		$this->applyBorderOutline($sheet, 'A'.($row - 1).':'.$last.$row, Border::BORDER_MEDIUM, self::COLOR_BORDER_DARK);
@@ -597,16 +720,11 @@ class GestionParcExport extends ExportExcel2007
 			->setVertical(Alignment::VERTICAL_CENTER)
 			->setWrapText(true);
 
-		// Excel auto-fit row height does not work on merged cells.
-		// We must estimate the required height manually, en tenant compte du
-		// retour à la ligne de la valeur ET du libellé (colonne C, largeur ~20).
-		$value_lines = 0;
-		$val_norm = str_replace(array("\r\n", "\r"), "\n", $value);
-		foreach (explode("\n", $val_norm) as $t) {
-			$value_lines += max(1, ceil(mb_strlen($t) / 30));
-		}
-		$label_lines = max(1, (int) ceil(mb_strlen((string) $label) / 17)); // C ~20, gras 13pt
-		$lines = max($value_lines, $label_lines);
+		// Excel auto-fit row height does not work on merged cells: estimate it from
+		// the wrapping of the value (D:h_last, 13 pt) and of the label (C, 13 pt bold).
+		$value_cpl = max(10, $this->rangeWidth($sheet, 'D', $h_last) * 0.75);
+		$label_cpl = max(5, $this->colWidth($sheet, 'C') * 0.85);
+		$lines = max($this->countLines($value, $value_cpl), $this->countLines($label, $label_cpl));
 		$estimated_height = max(24, $lines * 18 + 6);
 		$sheet->getRowDimension($row)->setRowHeight($estimated_height);
 
@@ -674,8 +792,12 @@ class GestionParcExport extends ExportExcel2007
 			$sheet->mergeCells($this->col($ncol - 1) . $row . ':' . $this->col($sheet_cols - 1) . $row);
 		}
 
-		// Outer border on the whole header row
-		$sheet->getRowDimension($row)->setRowHeight(28); // Refined header height
+		// Height for the longest wrapped label (13 pt bold, ~0.85 character per width unit)
+		$lines = 1;
+		foreach ($this->cellWidths($ncol, $sheet_cols) as $i => $wd) {
+			$lines = max($lines, $this->countLines($col_labels[$i], $wd * 0.85));
+		}
+		$sheet->getRowDimension($row)->setRowHeight(max(28, $lines * 17 + 6));
 		return $row + 1;
 	}
 
@@ -699,21 +821,8 @@ class GestionParcExport extends ExportExcel2007
 		$ncol   = count($values);
 		if ($sheet_cols < $ncol) $sheet_cols = $ncol;
 
-		// Largeurs (du tableau complet) ; la dernière cellule fusionne les colonnes
-		// restantes quand la section a moins de colonnes que la feuille (consolidé).
-		$widths = $this->dataColWidths($sheet_cols);
-		$eff = array();
-		for ($i = 0; $i < $ncol; $i++) {
-			if ($i === $ncol - 1 && $sheet_cols > $ncol) {
-				$wsum = 0; for ($k = $ncol - 1; $k < $sheet_cols; $k++) $wsum += isset($widths[$k]) ? $widths[$k] : 0;
-				$eff[$i] = $wsum;
-			} else {
-				$eff[$i] = isset($widths[$i]) ? $widths[$i] : 20;
-			}
-		}
-
 		// Hauteur adaptée au retour à la ligne réel de chaque cellule
-		$sheet->getRowDimension($row)->setRowHeight($this->computeRowHeight($values, $eff));
+		$sheet->getRowDimension($row)->setRowHeight($this->computeRowHeight($values, $this->cellWidths($ncol, $sheet_cols)));
 
 		$col_idx = 0;
 		foreach ($values as $value) {
@@ -848,26 +957,35 @@ class GestionParcExport extends ExportExcel2007
 		$sheet->getRowDimension($row)->setRowHeight(20);
 		$row++;
 
+		// Codes in A, or in A:B when the longest one does not fit in A
+		// (9 pt bold, ~0.9 width unit per character, plus the indent)
+		$code_len = 0;
+		foreach ($section['legend'] as $entry) $code_len = max($code_len, mb_strlen($entry['code']));
+		$wide_codes = ($nb_data_cols > 2 && $code_len * 0.9 + 2 > $this->colWidth($sheet, 'A'));
+		$label_col = $wide_codes ? 'C' : 'B';
+		$label_cpl = max(20, $this->rangeWidth($sheet, $label_col, $last) * 1.1);
+
 		foreach ($section['legend'] as $entry) {
-			// Code en colonne A, signification fusionnée sur le reste
+			// Code à gauche, signification fusionnée sur le reste
 			if ($entry['code'] !== '') {
+				if ($wide_codes) $sheet->mergeCells('A'.$row.':B'.$row);
 				$sheet->setCellValueExplicit('A'.$row, $entry['code'], DataType::TYPE_STRING);
 				$sheet->getStyle('A'.$row)->getFont()->setBold(true)->setSize(9);
 				$this->applyFontColor($sheet, 'A'.$row, self::COLOR_INFO_LABEL);
 				$sheet->getStyle('A'.$row)->getAlignment()->setIndent(1);
 			}
 
-			$label_range = 'B'.$row.':'.$last.$row;
-			if ($nb_data_cols > 2) $sheet->mergeCells($label_range);
-			$sheet->setCellValueExplicit('B'.$row, $entry['label'], DataType::TYPE_STRING);
-			$sheet->getStyle('B'.$row)->getFont()->setSize(9);
-			$this->applyFontColor($sheet, 'B'.$row, self::COLOR_INFO_VALUE);
-			$sheet->getStyle('B'.$row)->getAlignment()
+			$label_range = $label_col.$row.':'.$last.$row;
+			if ($label_col !== $last) $sheet->mergeCells($label_range);
+			$sheet->setCellValueExplicit($label_col.$row, $entry['label'], DataType::TYPE_STRING);
+			$sheet->getStyle($label_col.$row)->getFont()->setSize(9);
+			$this->applyFontColor($sheet, $label_col.$row, self::COLOR_INFO_VALUE);
+			$sheet->getStyle($label_col.$row)->getAlignment()
 				->setHorizontal(Alignment::HORIZONTAL_LEFT)
 				->setVertical(Alignment::VERTICAL_CENTER)
 				->setWrapText(true);
 
-			$sheet->getRowDimension($row)->setRowHeight(max(15, (int) ceil(mb_strlen($entry['label']) / 100) * 14));
+			$sheet->getRowDimension($row)->setRowHeight(max(15, $this->countLines($entry['label'], $label_cpl) * 14));
 			$row++;
 		}
 
@@ -912,14 +1030,9 @@ class GestionParcExport extends ExportExcel2007
 
 		$last_col = $this->col(self::PHOTO_COLS - 1);
 		for ($i = 0; $i < self::PHOTO_COLS; $i++) {
-			$sheet->getColumnDimension($this->col($i))->setWidth(38);
+			$sheet->getColumnDimension($this->col($i))->setWidth(self::TABLE_WIDTH / self::PHOTO_COLS);
 		}
-		$ps = $sheet->getPageSetup();
-		$ps->setOrientation(PageSetup::ORIENTATION_PORTRAIT);
-		$ps->setPaperSize(PageSetup::PAPERSIZE_A4);
-		$ps->setFitToPage(true);
-		$ps->setFitToWidth(1);
-		$ps->setFitToHeight(0);
+		$this->applyPrintSetup($sheet);
 
 		$row = 1;
 

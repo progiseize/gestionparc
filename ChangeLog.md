@@ -4,6 +4,12 @@
 [comment]: <> (Modele pdf)
 [comment]: <> (Harmoniser les constantes du module)
 
+### 1.9.3
+- NEW : Export pop-up - choice of the components to export (all ticked by default), in Excel and PDF. A partial report is downloaded and never replaces the stored report.
+- FIX : Excel export printed smaller than the PDF - narrower tables and PDF margins.
+- MAJ : Excel export printed like the PDF - one page per component, column headers repeated on each page.
+- FIX : Excel export - fire safety signage two boxes per line, legend codes and column headers no longer cut.
+
 ### 1.9.2
 - MAJ : Verification photos - on phones and tablets the "Add a photo" button now opens the camera directly instead of the file picker (computers keep the file picker).
 - MAJ : Closing a verification with a required thirdparty checkbox left unticked (compliance framework, fire safety signage) no longer opens or keeps the "Observations" pop-up - the error is shown on the tab, where the boxes can be ticked.
