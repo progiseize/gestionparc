@@ -265,6 +265,11 @@ gp_export_choice_desc=Sélectionnez le format du document à générer pour cett
 gp_export_success=Rapport généré avec succès
 ExportExcel=Export Excel
 ExportPDF=Export PDF
+gp_export_sections_title=Organes à exporter
+gp_export_sections_all=Tout cocher
+gp_export_sections_none=Tout décocher
+gp_export_no_section=Cochez au moins un organe à exporter.
+gp_export_sections_partial_note=Les organes décochés sont exclus : le rapport est téléchargé, le rapport complet de l'intervention reste inchangé.
 
 # PHOTOS DE VERIFICATION
 gp_photo_label=Photos

@@ -255,6 +255,11 @@ gp_export_choice_desc=Select the document format to generate for this interventi
 gp_export_success=Report generated successfully
 ExportExcel=Export Excel
 ExportPDF=Export PDF
+gp_export_sections_title=Components to export
+gp_export_sections_all=Tick all
+gp_export_sections_none=Untick all
+gp_export_no_section=Tick at least one component to export.
+gp_export_sections_partial_note=Unticked components are left out: the report is downloaded, the intervention's complete report stays unchanged.
 
 # VERIFICATION PHOTOS
 gp_photo_label=Photos

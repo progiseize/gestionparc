@@ -1905,6 +1905,9 @@ class GestionParcVerif
     public $error = '';
     public $db;
 
+    /** @var bool  Last export limited to a selection of organs (temporary file) */
+    public $export_partial = false;
+
     public function __construct($db)
     {
         $this->db = $db;
@@ -2859,15 +2862,20 @@ class GestionParcVerif
     /*****************************************************************/
     // RENDU TEXTE DES CASES A COCHER (exports sans dessin vectoriel)
     // Ex. : "☒ APSAD R4     ☐ Code du Travail"
+    // $per_line > 0 : nombre de cases par ligne (lignes séparées par \n)
     /*****************************************************************/
-    public static function formatCustomSocFieldCheckboxes($options, $separator = '     ')
+    public static function formatCustomSocFieldCheckboxes($options, $separator = '     ', $per_line = 0)
     {
         $parts = array();
         foreach ((array) $options as $opt) {
             $parts[] = (!empty($opt['checked']) ? "\xE2\x98\x92" : "\xE2\x98\x90").' '.$opt['label'];
         }
+        if ($per_line <= 0) return implode($separator, $parts);
 
-        return implode($separator, $parts);
+        $lines = array();
+        foreach (array_chunk($parts, $per_line) as $chunk) $lines[] = implode($separator, $chunk);
+
+        return implode("\n", $lines);
     }
 
     /*****************************************************************/
@@ -3334,119 +3342,175 @@ class GestionParcVerif
     }
 
     /**
-     * Standalone method to generate an Excel export for an existing intervention.
+     * Excel export of the report of an existing intervention.
      *
-     * @param int $fichinter_id
-     * @return string|bool Absolute path to the generated file or false on error.
+     * @param int        $fichinter_id
+     * @param array|null $sections  Snapshot indexes of the organs to export, null = every organ
+     * @return string|bool  Absolute path to the generated file or false on error.
      */
-    public function generateExcelExport($fichinter_id)
+    public function generateExcelExport($fichinter_id, $sections = null)
     {
-        global $db, $conf, $langs, $user;
-
-        include_once DOL_DOCUMENT_ROOT.'/fichinter/class/fichinter.class.php';
-        include_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
-        dol_include_once('gestionparc/class/gestionparcexport.class.php');
-        dol_include_once('gestionparc/class/gestionparc.class.php');
-
-        $intervention = new Fichinter($db);
-        if ($intervention->fetch($fichinter_id) <= 0) return false;
-
-        $customer = new Societe($db);
-        $customer->fetch($intervention->socid);
-
-        $gestionparc = new GestionParc($db);
-        $list_parctypes = $gestionparc->list_parcType(1);
-
-        $sheetfile = new GestionParcExport($db);
-        
-        // Prepare output dir in the intervention's document directory
-        $base_dir = !empty($conf->ficheinter->dir_output) ? $conf->ficheinter->dir_output : (!empty($conf->fichinter->dir_output) ? $conf->fichinter->dir_output : DOL_DATA_ROOT.'/fichinter');
-        $upload_dir = $base_dir.'/'.dol_sanitizeFileName($intervention->ref);
-        dol_mkdir($upload_dir);
-
-        $filename = 'rapport_'.dol_sanitizeFileName($intervention->ref).'.'.$sheetfile->extension;
-        $dir_file = $upload_dir.'/'.$filename;
-
-        $verif_id = $this->getVerifIdByFichinter($fichinter_id);
-        $report_data = $this->getVerifSnapshotByFichinter($fichinter_id);
-
-        // Rapport antérieur aux snapshots : l'original prime et n'est jamais réécrit
-        $original = $this->getOriginalReportFile($report_data, $verif_id, $upload_dir, $intervention->ref, $sheetfile->extension);
-        if ($original !== '') return $original;
-        if ($report_data === null) {
-            $this->error = $langs->trans('gp_export_no_data');
-            return false;
-        }
-
-        // Snapshot antérieur aux blocs observations / légende
-        $this->backfillReportData($report_data, $verif_id);
-
-        // Force regeneration
-        if (file_exists($dir_file)) dol_delete_file($dir_file);
-
-        // Render
-        if ($this->_renderExcelReport($intervention, $list_parctypes, $customer, $dir_file, $report_data)) {
-            return $dir_file;
-        }
-
-        return false;
+        return $this->generateExport($fichinter_id, 'xlsx', $sections);
     }
 
     /**
-     * Standalone method to generate a PDF export for an existing intervention.
+     * PDF export of the report of an existing intervention.
      *
-     * @param int $fichinter_id
-     * @return string|bool Absolute path to the generated file or false on error.
+     * @param int        $fichinter_id
+     * @param array|null $sections  Snapshot indexes of the organs to export, null = every organ
+     * @return string|bool  Absolute path to the generated file or false on error.
      */
-    public function generatePDFExport($fichinter_id)
+    public function generatePDFExport($fichinter_id, $sections = null)
     {
-        global $db, $conf, $langs, $user;
+        return $this->generateExport($fichinter_id, 'pdf', $sections);
+    }
+
+    /**
+     * Generate the report of an intervention in the requested format.
+     *
+     * Every organ: the report stored in the intervention's documents is rewritten
+     * (or the original is served as is for a verification closed without snapshot).
+     * A selection of organs is rendered from the snapshot into the module's temp
+     * directory, so the complete report is never overwritten: export_partial is
+     * then true and the caller deletes the file once sent.
+     *
+     * @param int        $fichinter_id
+     * @param string     $format    'xlsx' or 'pdf'
+     * @param array|null $sections  Snapshot indexes of the sections to keep, null = all
+     * @return string|bool  Path to the generated file, false on error
+     */
+    protected function generateExport($fichinter_id, $format, $sections = null)
+    {
+        global $conf, $langs, $user;
 
         include_once DOL_DOCUMENT_ROOT.'/fichinter/class/fichinter.class.php';
         include_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
-        dol_include_once('gestionparc/class/gestionparcpdf.class.php');
-        dol_include_once('gestionparc/class/gestionparc.class.php');
 
-        $intervention = new Fichinter($db);
+        $this->export_partial = false;
+
+        $intervention = new Fichinter($this->db);
         if ($intervention->fetch($fichinter_id) <= 0) return false;
 
-        $customer = new Societe($db);
+        $customer = new Societe($this->db);
         $customer->fetch($intervention->socid);
-
-        $gestionparc = new GestionParc($db);
-        $list_parctypes = $gestionparc->list_parcType(1);
-
-        // Prepare output dir in the intervention's document directory
-        $base_dir = !empty($conf->ficheinter->dir_output) ? $conf->ficheinter->dir_output : (!empty($conf->fichinter->dir_output) ? $conf->fichinter->dir_output : DOL_DATA_ROOT.'/fichinter');
-        $upload_dir = $base_dir.'/'.dol_sanitizeFileName($intervention->ref);
-        dol_mkdir($upload_dir);
-
-        $filename = 'rapport_'.dol_sanitizeFileName($intervention->ref).'.pdf';
-        $dir_file = $upload_dir.'/'.$filename;
 
         $verif_id = $this->getVerifIdByFichinter($fichinter_id);
         $report_data = $this->getVerifSnapshotByFichinter($fichinter_id);
 
-        // Rapport antérieur aux snapshots : l'original prime et n'est jamais réécrit
-        $original = $this->getOriginalReportFile($report_data, $verif_id, $upload_dir, $intervention->ref, 'pdf');
-        if ($original !== '') return $original;
-        if ($report_data === null) {
-            $this->error = $langs->trans('gp_export_no_data');
-            return false;
+        // Organ selection: without snapshot, the original is served whole
+        $keep = null;
+        if ($report_data !== null && is_array($sections)) {
+            $nb_sections = count($report_data['sections']);
+            $keep = array();
+            foreach ($sections as $idx) {
+                if (is_numeric($idx) && (int) $idx >= 0 && (int) $idx < $nb_sections) $keep[] = (int) $idx;
+            }
+            $keep = array_unique($keep);
+            if (empty($keep)) {
+                $this->error = $langs->trans('gp_export_no_section');
+                return false;
+            }
+            if (count($keep) == $nb_sections) $keep = null;
         }
 
-        // Snapshot antérieur aux blocs observations / légende
-        $this->backfillReportData($report_data, $verif_id);
+        if ($keep !== null) {
+            $this->backfillReportData($report_data, $verif_id);
+            $report_data = self::filterReportSections($report_data, $keep);
+
+            $dir = (!empty($conf->gestionparc->dir_temp) ? $conf->gestionparc->dir_temp : DOL_DATA_ROOT.'/gestionparc/temp').'/'.((int) $user->id);
+            dol_mkdir($dir);
+
+            // e.g. rapport_FI2611-0042_extincteur-ria.pdf
+            $slugs = array();
+            foreach ($report_data['sections'] as $section) {
+                $slugs[] = !empty($section['key']) ? $section['key'] : dol_string_nospecial(dol_string_unaccent(dol_strtolower($section['label'])), '');
+            }
+            $suffix = implode('-', $slugs);
+            if (dol_strlen($suffix) > 60) $suffix = 'selection';
+
+            $dir_file = $dir.'/'.dol_sanitizeFileName('rapport_'.$intervention->ref.'_'.$suffix.'.'.$format);
+            $this->export_partial = true;
+        } else {
+            $base_dir = !empty($conf->ficheinter->dir_output) ? $conf->ficheinter->dir_output : (!empty($conf->fichinter->dir_output) ? $conf->fichinter->dir_output : DOL_DATA_ROOT.'/fichinter');
+            $upload_dir = $base_dir.'/'.dol_sanitizeFileName($intervention->ref);
+            dol_mkdir($upload_dir);
+
+            // Rapport antérieur aux snapshots : l'original prime et n'est jamais réécrit
+            $original = $this->getOriginalReportFile($report_data, $verif_id, $upload_dir, $intervention->ref, $format);
+            if ($original !== '') return $original;
+            if ($report_data === null) {
+                $this->error = $langs->trans('gp_export_no_data');
+                return false;
+            }
+
+            // Snapshot antérieur aux blocs observations / légende
+            $this->backfillReportData($report_data, $verif_id);
+
+            $dir_file = $upload_dir.'/rapport_'.dol_sanitizeFileName($intervention->ref).'.'.$format;
+        }
 
         // Force regeneration
         if (file_exists($dir_file)) dol_delete_file($dir_file);
 
-        // Render
-        if ($this->_renderPDFReport($intervention, $report_data, $customer, $dir_file)) {
-            return $dir_file;
+        if ($format === 'pdf') {
+            $ok = $this->_renderPDFReport($intervention, $report_data, $customer, $dir_file);
+        } else {
+            $gestionparc = new GestionParc($this->db);
+            $ok = $this->_renderExcelReport($intervention, $gestionparc->list_parcType(1), $customer, $dir_file, $report_data);
         }
 
-        return false;
+        return $ok ? $dir_file : false;
+    }
+
+    /**
+     * Keep the given sections of a report (snapshot indexes), in report order.
+     * max_cols is recomputed so the consolidated Excel sheet takes the width of
+     * the widest organ actually exported.
+     *
+     * @param array $report_data
+     * @param int[] $keep  Indexes of the sections to keep
+     * @return array
+     */
+    public static function filterReportSections($report_data, array $keep)
+    {
+        $sections = array();
+        foreach ($report_data['sections'] as $idx => $section) {
+            if (in_array((int) $idx, $keep, true)) $sections[] = $section;
+        }
+
+        $max_cols = 4;
+        foreach ($sections as $section) {
+            $max_cols = max($max_cols, count($section['fields']));
+        }
+
+        $report_data['sections'] = $sections;
+        $report_data['max_cols'] = $max_cols;
+
+        return $report_data;
+    }
+
+    /**
+     * Organs offered in the export pop-up: the sections of the report frozen at
+     * close time. Empty when the report cannot be split (no snapshot: the original
+     * is served as is) or has a single organ.
+     *
+     * @param int $fichinter_id
+     * @return array  index => array('label' => organ label, 'count' => number of items)
+     */
+    public function getExportSections($fichinter_id)
+    {
+        $report_data = $this->getVerifSnapshotByFichinter($fichinter_id);
+        if ($report_data === null || empty($report_data['sections']) || count($report_data['sections']) < 2) return array();
+
+        $list = array();
+        foreach ($report_data['sections'] as $idx => $section) {
+            $list[(int) $idx] = array(
+                'label' => $section['label'],
+                'count' => isset($section['lines']) ? count($section['lines']) : 0,
+            );
+        }
+
+        return $list;
     }
 
     /**
@@ -3651,7 +3715,7 @@ class GestionParcVerif
             if (empty($opts)) continue;
             $extra_header_rows[] = array(
                 'label' => $langs->transnoentities($def['label']),
-                'value' => self::formatCustomSocFieldCheckboxes($opts),
+                'value' => self::formatCustomSocFieldCheckboxes($opts, '     ', 2),
             );
         }
         // En-tête figé (backport) : technicien/commercial/champs client de l'époque, sinon valeurs live
@@ -3662,7 +3726,7 @@ class GestionParcVerif
         $full_row = $sheetfile->customHeader($full_sheet, 1, $max_cols_global, $customer, '', $inter_date, $hdr_interv, $hdr_comm, $extra_header_rows, $snapHeader);
         $full_row = $sheetfile->writeObservations($full_sheet, $full_row, $max_cols_global, $observations);
 
-        foreach ($report_data['sections'] as $section) {
+        foreach ($report_data['sections'] as $s_idx => $section) {
             // Render Individual Worksheets
             $col_labels = array();
             $align_map  = array();
@@ -3682,10 +3746,13 @@ class GestionParcVerif
 
             $row = $sheetfile->customHeader($sheet, 1, $nb_data_cols, $customer, $section['label'], $inter_date, $hdr_interv, $hdr_comm, $extra_header_rows, $snapHeader);
             $row = $sheetfile->writeObservations($sheet, $row, $nb_data_cols, $observations);
+            $sheetfile->repeatRowOnPrint($sheet, $row);
             $row = $sheetfile->writeColumnHeaders($sheet, $row, $col_labels);
 
             // Feuille consolidée : chaque organe occupe la largeur totale (max_cols_global) ;
             // les organes plus courts fusionnent leur dernière cellule pour la même largeur.
+            // Printed like the PDF: each organ after the first one starts a new page.
+            if ($s_idx > 0) $sheetfile->addPageBreakBefore($full_sheet, $full_row);
             $full_row = $sheetfile->writeSectionTitle($full_sheet, $full_row, $max_cols_global, $section['label']);
             $full_row = $sheetfile->writeColumnHeaders($full_sheet, $full_row, $col_labels, $max_cols_global);
 

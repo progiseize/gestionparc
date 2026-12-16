@@ -441,3 +441,97 @@ function GestionParcPhotoThumb($photo, $can_write)
 
     return $out;
 }
+
+/**
+ * Send a generated report to the browser as a download, then end the request.
+ *
+ * @param string $file    Absolute path of the report
+ * @param bool   $delete  Delete the file once sent (export of a selection of organs)
+ * @return void
+ */
+function GestionParcSendReport($file, $delete = false)
+{
+    $mime = (strtolower(pathinfo($file, PATHINFO_EXTENSION)) === 'pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+    // Anything already buffered would corrupt the file
+    while (ob_get_level()) {
+        ob_end_clean();
+    }
+
+    header('Content-Description: File Transfer');
+    header('Content-Type: '.$mime);
+    header('Content-Disposition: attachment; filename="'.basename($file).'"');
+    header('Content-Transfer-Encoding: binary');
+    header('Expires: 0');
+    header('Cache-Control: must-revalidate');
+    header('Pragma: public');
+    header('Content-Length: '.filesize($file));
+
+    readfile($file);
+    if ($delete) {
+        dol_delete_file($file);
+    }
+    exit;
+}
+
+/**
+ * Print the export pop-up: organs to export (all ticked by default), then the format.
+ * The organ list only shows when the report can be split, see GestionParcVerif::getExportSections().
+ * Behaviour in assets/js/export.js.
+ *
+ * @param string $excel_url     Excel export URL, without organ selection
+ * @param string $pdf_url       PDF export URL, without organ selection
+ * @param array  $sections      index => array('label' => …, 'count' => …)
+ * @param string $partial_note  Shown while some organs are unticked
+ * @return void
+ */
+function GestionParcPrintExportModal($excel_url, $pdf_url, $sections = array(), $partial_note = '')
+{
+    global $langs;
+
+    print '<div id="gp-export-modal-overlay" class="gp-modal-overlay" style="display:none;">';
+    print '<div class="gp-modal-container">';
+    print '<div class="gp-modal-header">';
+    print '<h3>'.dol_escape_htmltag($langs->trans('gp_export_choice_title')).'</h3>';
+    print '<span class="gp-modal-close">&times;</span>';
+    print '</div>';
+    print '<div class="gp-modal-body">';
+
+    if (!empty($sections)) {
+        print '<div class="gp-export-sections">';
+        print '<div class="gp-export-sections-head">';
+        print '<span class="gp-export-sections-title">'.dol_escape_htmltag($langs->trans('gp_export_sections_title')).'</span>';
+        print '<a href="#" class="gp-export-sections-toggle" data-label-all="'.dol_escape_htmltag($langs->trans('gp_export_sections_all')).'" data-label-none="'.dol_escape_htmltag($langs->trans('gp_export_sections_none')).'">'.dol_escape_htmltag($langs->trans('gp_export_sections_none')).'</a>';
+        print '</div>';
+        print '<ul class="gp-export-sections-list">';
+        foreach ($sections as $idx => $section) {
+            print '<li><label>';
+            print '<input type="checkbox" class="gp-export-section" value="'.((int) $idx).'" checked> ';
+            print dol_escape_htmltag($section['label']);
+            print ' <span class="gp-export-sections-count">('.((int) $section['count']).')</span>';
+            print '</label></li>';
+        }
+        print '</ul>';
+        print '<p class="gp-export-sections-error" style="display:none;"><i class="fas fa-exclamation-triangle"></i> '.dol_escape_htmltag($langs->trans('gp_export_no_section')).'</p>';
+        if ($partial_note !== '') {
+            print '<p class="gp-export-sections-note" style="display:none;"><i class="fa fa-info-circle"></i> '.dol_escape_htmltag($partial_note).'</p>';
+        }
+        print '</div>';
+    }
+
+    print '<p class="gp-modal-desc"><i class="fa fa-info-circle"></i> '.dol_escape_htmltag($langs->trans('gp_export_choice_desc')).'</p>';
+    print '<div class="gp-modal-cards">';
+    print '<a href="#" class="gp-modal-card excel gp-export-card" data-url="'.dol_escape_htmltag($excel_url).'">';
+    print '<i class="fas fa-file-excel"></i><span>'.dol_escape_htmltag($langs->trans('ExportExcel')).'</span>';
+    print '</a>';
+    print '<a href="#" class="gp-modal-card pdf gp-export-card" data-url="'.dol_escape_htmltag($pdf_url).'">';
+    print '<i class="fas fa-file-pdf"></i><span>'.dol_escape_htmltag($langs->trans('ExportPDF')).'</span>';
+    print '</a>';
+    print '</div>';
+    print '</div>';
+    print '<div class="gp-modal-footer">';
+    print '<button type="button" class="button gp-modal-close-btn">'.dol_escape_htmltag($langs->trans('Cancel')).'</button>';
+    print '</div>';
+    print '</div>';
+    print '</div>';
+}
